@@ -202,12 +202,21 @@ function startCountdownTimer() {
   }, 1000);
 }
 
-function appendTranscript(speaker, text) {
+function appendTranscript(speaker, text, appendToLast = false) {
   const box = $("transcript-box");
+  const last = box.lastElementChild;
+  if (appendToLast && last && last.classList.contains(speaker) && !last.dataset.closed) {
+    const body = last.querySelector(".msg-body");
+    if (body) {
+      body.textContent += text;
+      box.scrollTop = box.scrollHeight;
+      return;
+    }
+  }
   const div = document.createElement("div");
   div.className = `msg ${speaker}`;
   const label = speaker === "caller" ? "Caller" : speaker === "agent" ? "KavachLive (Gemini Live)" : "System Event";
-  div.innerHTML = `<div class="msg-role">${escapeHtml(label)}</div><div>${escapeHtml(text)}</div>`;
+  div.innerHTML = `<div class="msg-role">${escapeHtml(label)}</div><div class="msg-body">${escapeHtml(text)}</div>`;
   box.appendChild(div);
   box.scrollTop = box.scrollHeight;
 }
@@ -219,7 +228,11 @@ function handleMonitorEvent(ev) {
       ? "VAD: <strong>Manual Push-to-Talk (Noisy Mode)</strong>"
       : "VAD: <strong>Auto (Barge-In Ready)</strong>";
   } else if (ev.type === "transcript") {
-    appendTranscript(ev.speaker, ev.text);
+    appendTranscript(ev.speaker, ev.text, ev.mode === "append");
+    if (ev.finished) {
+      const last = $("transcript-box").lastElementChild;
+      if (last) last.dataset.closed = "1";
+    }
   } else if (ev.type === "barge_in") {
     appendTranscript("system", "Caller interrupted (Barge-In detected — agent speech cleared).");
   } else if (ev.type === "tool_started") {

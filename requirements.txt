@@ -10,4 +10,4 @@ psycopg[binary]>=3.2.3
 reportlab>=4.2.5
 pydantic>=2.9.0
 python-multipart>=0.0.12
-audioop-lts>=0.2.1
+audioop-lts>=0.2.1; python_version >= "3.13"

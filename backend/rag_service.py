@@ -58,7 +58,7 @@ async def query_rbi_npci_rag(query: str, top_k: int = 3) -> dict[str, Any]:
                 f"projects/{GOOGLE_CLOUD_PROJECT}/locations/{GOOGLE_CLOUD_LOCATION}:retrieveContexts"
             )
             payload = {
-                "query": {"text": query, "similarityTopK": top_k},
+                "query": {"text": query, "ragRetrievalConfig": {"topK": top_k}},
                 "vertexRagStore": {"ragResources": [{"ragCorpus": VERTEX_RAG_CORPUS}]},
             }
             async with httpx.AsyncClient(timeout=8.0) as client:

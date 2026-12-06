@@ -51,10 +51,33 @@ def main() -> None:
         run(["gcloud", "storage", "cp", str(doc), dest, f"--project={PROJECT_ID}"])
         gcs_uris.append(dest)
 
-    # 2. Create Vertex AI RAG Corpus
+    # 2. Switch RAG Engine to Serverless mode (avoids Spanner allowlist restriction in us-central1)
     headers = get_headers()
+    v1beta1_base = f"https://{LOCATION}-aiplatform.googleapis.com/v1beta1/projects/{PROJECT_ID}/locations/{LOCATION}"
     base_url = f"https://{LOCATION}-aiplatform.googleapis.com/v1/projects/{PROJECT_ID}/locations/{LOCATION}"
     with httpx.Client(timeout=30.0) as client:
+        mode_resp = client.patch(
+            f"{v1beta1_base}/ragEngineConfig",
+            headers=headers,
+            json={"ragManagedDbConfig": {"serverless": {}}},
+        )
+        if mode_resp.is_error:
+            print("Failed to switch RAG Engine to Serverless mode:", mode_resp.status_code, mode_resp.text)
+            mode_resp.raise_for_status()
+        mode_body = mode_resp.json()
+        if "name" in mode_body and not mode_body.get("done", True):
+            op_mode = mode_body["name"]
+            print("Switching RAG Engine to Serverless mode:", op_mode)
+            for _ in range(30):
+                op = client.get(f"https://{LOCATION}-aiplatform.googleapis.com/v1beta1/{op_mode}", headers=headers)
+                op.raise_for_status()
+                if op.json().get("done"):
+                    break
+                time.sleep(2)
+        else:
+            print("RAG Engine Serverless mode active.")
+
+        # 3. Create Vertex AI RAG Corpus
         resp = client.post(
             f"{base_url}/ragCorpora",
             headers=headers,
@@ -63,16 +86,21 @@ def main() -> None:
                 "description": "RBI Zero Liability, NPCI UDIR/URCS Chargeback, and I4C 1930 CFCFRMS SOPs",
             },
         )
-        resp.raise_for_status()
+        if resp.is_error:
+            print("Create ragCorpus error:", resp.status_code, resp.text)
+            resp.raise_for_status()
         op_name = resp.json()["name"]
         print("Creating corpus operation:", op_name)
 
         corpus_name = None
-        for _ in range(30):
+        for _ in range(45):
             op = client.get(f"https://{LOCATION}-aiplatform.googleapis.com/v1/{op_name}", headers=headers)
             op.raise_for_status()
             body = op.json()
             if body.get("done"):
+                if "error" in body:
+                    print("Corpus creation failed:", body["error"])
+                    sys.exit(1)
                 corpus_name = body["response"]["name"]
                 break
             time.sleep(2)
@@ -83,7 +111,7 @@ def main() -> None:
 
         print("Created corpus:", corpus_name)
 
-        # 3. Import files into RAG Corpus
+        # 4. Import files into RAG Corpus
         imp = client.post(
             f"https://{LOCATION}-aiplatform.googleapis.com/v1/{corpus_name}/ragFiles:import",
             headers=headers,
@@ -98,7 +126,9 @@ def main() -> None:
                 }
             },
         )
-        imp.raise_for_status()
+        if imp.is_error:
+            print("Import ragFiles error:", imp.status_code, imp.text)
+            imp.raise_for_status()
         print("Import started:", imp.json().get("name"))
         print("\nAdd this to your .env file:")
         print(f"VERTEX_RAG_CORPUS={corpus_name}")

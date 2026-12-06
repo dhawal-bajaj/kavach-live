@@ -26,6 +26,7 @@ except ImportError:  # pragma: no cover - audioop-lts provides audioop on Python
 from google import genai
 from google.genai import errors as genai_errors
 from google.genai import types
+from websockets.exceptions import ConnectionClosed
 
 from backend.config import (
     GEMINI_API_KEY,
@@ -137,8 +138,8 @@ class KavachLiveBridge:
         self._cumulative_tokens = 0
         self._twilio_rate_state_in = None
         self._twilio_rate_state_out = None
-        self._last_input_transcript = ""
-        self._last_output_transcript = ""
+        self._input_turn_buf = ""
+        self._output_turn_buf = ""
 
     def _create_client(self) -> genai.Client:
         if USE_VERTEXAI:
@@ -286,16 +287,21 @@ class KavachLiveBridge:
                 self._replay_buffer.append(BufferedOutbound(self._msg_index, kind, payload))
                 self._msg_index += 1
 
-            if kind == "audio":
-                await self.session.send_realtime_input(
-                    audio=types.Blob(data=payload, mime_type="audio/pcm;rate=16000")
-                )
-            elif kind == "text":
-                await self.session.send_realtime_input(text=str(payload))
-            elif kind == "activity_start":
-                await self.session.send_realtime_input(activity_start=types.ActivityStart())
-            elif kind == "activity_end":
-                await self.session.send_realtime_input(activity_end=types.ActivityEnd())
+            try:
+                if kind == "audio":
+                    await self.session.send_realtime_input(
+                        audio=types.Blob(data=payload, mime_type="audio/pcm;rate=16000")
+                    )
+                elif kind == "text":
+                    await self.session.send_realtime_input(text=str(payload))
+                elif kind == "activity_start":
+                    await self.session.send_realtime_input(activity_start=types.ActivityStart())
+                elif kind == "activity_end":
+                    await self.session.send_realtime_input(activity_end=types.ActivityEnd())
+            except (ConnectionClosed, genai_errors.APIError) as exc:
+                logger.warning("Send interrupted while Live WS reconnecting: %s", exc)
+                self.session = None
+                self._reconnect_requested.set()
 
     async def send_pcm16_audio(self, pcm_bytes: bytes) -> None:
         if pcm_bytes:
@@ -328,111 +334,147 @@ class KavachLiveBridge:
     async def send_activity_end(self) -> None:
         await self._dispatch_item("activity_end", None)
 
+    def _flush_transcript_buffers(self) -> None:
+        if self._input_turn_buf.strip():
+            update_case_fields(
+                self.session_id,
+                append_transcript={"speaker": "caller", "text": self._input_turn_buf.strip(), "finished": True},
+            )
+            self._input_turn_buf = ""
+        if self._output_turn_buf.strip():
+            update_case_fields(
+                self.session_id,
+                append_transcript={"speaker": "agent", "text": self._output_turn_buf.strip(), "finished": True},
+            )
+            self._output_turn_buf = ""
+
     async def _receive_loop(self, session: Any) -> None:
-        async for response in session.receive():
-            if self._closed or self._reconnect_requested.is_set():
-                break
+        # AsyncSession.receive() yields one turn and exits on turn_complete,
+        # so loop across turns while the WebSocket session remains active.
+        while not self._closed and not self._reconnect_requested.is_set():
+            async for response in session.receive():
+                if self._closed or self._reconnect_requested.is_set():
+                    break
 
-            # 1. Session resumption handle & message acknowledgement pruning
-            sru = getattr(response, "session_resumption_update", None)
-            if sru is not None:
-                if getattr(sru, "resumable", False) and getattr(sru, "new_handle", None):
-                    self.session_handle = sru.new_handle
-                ack_idx = getattr(sru, "last_consumed_client_message_index", None)
-                if ack_idx is not None:
-                    while self._replay_buffer and self._replay_buffer[0].index <= ack_idx:
-                        self._replay_buffer.popleft()
+                # 1. Session resumption handle & message acknowledgement pruning
+                sru = getattr(response, "session_resumption_update", None)
+                if sru is not None:
+                    if getattr(sru, "resumable", False) and getattr(sru, "new_handle", None):
+                        self.session_handle = sru.new_handle
+                    ack_idx = getattr(sru, "last_consumed_client_message_index", None)
+                    if ack_idx is not None:
+                        while self._replay_buffer and self._replay_buffer[0].index <= ack_idx:
+                            self._replay_buffer.popleft()
 
-            # 2. GoAway warning -> proactively reconnect with saved handle
-            if getattr(response, "go_away", None) is not None:
-                logger.info("Received GoAway from Gemini Live; triggering seamless reconnection.")
-                self._reconnect_requested.set()
-                break
+                # 2. GoAway warning -> proactively reconnect with saved handle
+                if getattr(response, "go_away", None) is not None:
+                    logger.info("Received GoAway from Gemini Live; triggering seamless reconnection.")
+                    self._reconnect_requested.set()
+                    break
 
-            # 3. VAD signal telemetry
-            vad = getattr(response, "voice_activity", None)
-            if vad is not None:
-                await hub.broadcast_session(self.session_id, {"type": "vad_event", "vad": str(vad)})
+                # 3. VAD signal telemetry
+                vad = getattr(response, "voice_activity", None)
+                if vad is not None:
+                    await hub.broadcast_session(self.session_id, {"type": "vad_event", "vad": str(vad)})
 
-            # 4. Usage metadata & INR cost calculation
-            usage = getattr(response, "usage_metadata", None)
-            if usage is not None:
-                breakdown, turn_inr = _estimate_cost_inr(usage)
-                # Live API bills cumulative context per turn; track latest session total estimate
-                self._cumulative_inr = max(self._cumulative_inr, turn_inr) if turn_inr > 0 else self._cumulative_inr
-                self._cumulative_tokens = max(self._cumulative_tokens, breakdown["total_tokens"])
-                update_case_fields(
-                    self.session_id,
-                    usage_tokens_json=json.dumps(breakdown),
-                    estimated_cost_inr=self._cumulative_inr,
-                )
-                await hub.broadcast_session(
-                    self.session_id,
-                    {
-                        "type": "usage_update",
-                        "tokens": breakdown,
-                        "estimated_cost_inr": self._cumulative_inr,
-                    },
-                )
-
-            # 5. Tool calls
-            tool_call = getattr(response, "tool_call", None)
-            if tool_call and getattr(tool_call, "function_calls", None):
-                fn_responses = []
-                for fc in tool_call.function_calls:
-                    fn_name = fc.name
-                    fn_args = dict(fc.args or {})
+                # 4. Usage metadata & INR cost calculation
+                usage = getattr(response, "usage_metadata", None)
+                if usage is not None:
+                    breakdown, turn_inr = _estimate_cost_inr(usage)
+                    self._cumulative_inr = max(self._cumulative_inr, turn_inr) if turn_inr > 0 else self._cumulative_inr
+                    self._cumulative_tokens = max(self._cumulative_tokens, breakdown["total_tokens"])
+                    update_case_fields(
+                        self.session_id,
+                        usage_tokens_json=json.dumps(breakdown),
+                        estimated_cost_inr=self._cumulative_inr,
+                    )
                     await hub.broadcast_session(
                         self.session_id,
-                        {"type": "tool_started", "tool": fn_name, "args": fn_args},
+                        {
+                            "type": "usage_update",
+                            "tokens": breakdown,
+                            "estimated_cost_inr": self._cumulative_inr,
+                        },
                     )
-                    result = await execute_tool(
-                        session_id=self.session_id,
-                        channel=self.channel,
-                        caller_from_number=self.caller_from_number,
-                        recipient_email_override=self.recipient_email,
-                        fn_name=fn_name,
-                        args=fn_args,
-                    )
-                    fn_responses.append(
-                        types.FunctionResponse(
-                            id=fc.id,
-                            name=fn_name,
-                            response={"result": result},
+
+                # 5. Tool calls
+                tool_call = getattr(response, "tool_call", None)
+                if tool_call and getattr(tool_call, "function_calls", None):
+                    fn_responses = []
+                    for fc in tool_call.function_calls:
+                        fn_name = fc.name
+                        fn_args = dict(fc.args or {})
+                        await hub.broadcast_session(
+                            self.session_id,
+                            {"type": "tool_started", "tool": fn_name, "args": fn_args},
                         )
-                    )
-                await session.send_tool_response(function_responses=fn_responses)
+                        result = await execute_tool(
+                            session_id=self.session_id,
+                            channel=self.channel,
+                            caller_from_number=self.caller_from_number,
+                            recipient_email_override=self.recipient_email,
+                            fn_name=fn_name,
+                            args=fn_args,
+                        )
+                        fn_responses.append(
+                            types.FunctionResponse(
+                                id=fc.id,
+                                name=fn_name,
+                                response={"result": result},
+                            )
+                        )
+                    await session.send_tool_response(function_responses=fn_responses)
 
-            # 6. Audio output, barge-in interruption, & live STT transcriptions
-            sc = getattr(response, "server_content", None)
-            if sc is not None:
-                if getattr(sc, "interrupted", False):
-                    await self.on_interrupt()
-                    await hub.broadcast_session(self.session_id, {"type": "barge_in"})
+                # 6. Audio output, barge-in interruption, & live STT transcriptions
+                sc = getattr(response, "server_content", None)
+                if sc is not None:
+                    if getattr(sc, "interrupted", False):
+                        self._flush_transcript_buffers()
+                        await self.on_interrupt()
+                        await hub.broadcast_session(self.session_id, {"type": "barge_in"})
 
-                in_tr = getattr(sc, "input_transcription", None)
-                if in_tr and getattr(in_tr, "text", None):
-                    txt = in_tr.text.strip()
-                    if txt and txt != self._last_input_transcript:
-                        self._last_input_transcript = txt
-                        entry = {"speaker": "caller", "text": txt, "finished": bool(getattr(in_tr, "finished", False))}
-                        if entry["finished"]:
-                            update_case_fields(self.session_id, append_transcript=entry)
-                        await hub.broadcast_session(self.session_id, {"type": "transcript", **entry})
+                    in_tr = getattr(sc, "input_transcription", None)
+                    if in_tr and getattr(in_tr, "text", None):
+                        raw_txt = in_tr.text
+                        if raw_txt:
+                            if self._output_turn_buf.strip():
+                                self._flush_transcript_buffers()
+                            self._input_turn_buf += raw_txt
+                            await hub.broadcast_session(
+                                self.session_id,
+                                {
+                                    "type": "transcript",
+                                    "speaker": "caller",
+                                    "text": raw_txt,
+                                    "mode": "append",
+                                    "finished": bool(getattr(in_tr, "finished", False)),
+                                },
+                            )
 
-                out_tr = getattr(sc, "output_transcription", None)
-                if out_tr and getattr(out_tr, "text", None):
-                    txt = out_tr.text.strip()
-                    if txt and txt != self._last_output_transcript:
-                        self._last_output_transcript = txt
-                        entry = {"speaker": "agent", "text": txt, "finished": bool(getattr(out_tr, "finished", False))}
-                        if entry["finished"]:
-                            update_case_fields(self.session_id, append_transcript=entry)
-                        await hub.broadcast_session(self.session_id, {"type": "transcript", **entry})
+                    out_tr = getattr(sc, "output_transcription", None)
+                    if out_tr and getattr(out_tr, "text", None):
+                        raw_txt = out_tr.text
+                        if raw_txt:
+                            if self._input_turn_buf.strip():
+                                self._flush_transcript_buffers()
+                            self._output_turn_buf += raw_txt
+                            await hub.broadcast_session(
+                                self.session_id,
+                                {
+                                    "type": "transcript",
+                                    "speaker": "agent",
+                                    "text": raw_txt,
+                                    "mode": "append",
+                                    "finished": bool(getattr(out_tr, "finished", False)),
+                                },
+                            )
 
-                model_turn = getattr(sc, "model_turn", None)
-                if model_turn and getattr(model_turn, "parts", None):
-                    for part in model_turn.parts:
-                        inline = getattr(part, "inline_data", None)
-                        if inline and getattr(inline, "data", None):
-                            await self.on_audio_out(inline.data)
+                    model_turn = getattr(sc, "model_turn", None)
+                    if model_turn and getattr(model_turn, "parts", None):
+                        for part in model_turn.parts:
+                            inline = getattr(part, "inline_data", None)
+                            if inline and getattr(inline, "data", None):
+                                await self.on_audio_out(inline.data)
+
+                    if getattr(sc, "turn_complete", False):
+                        self._flush_transcript_buffers()

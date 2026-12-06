@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import uuid
 from pathlib import Path
 
 from fastapi.testclient import TestClient
@@ -55,7 +56,7 @@ def test_rag_policy_retrieval():
 def test_tool_guardrails_and_full_golden_hour_flow():
     init_db_and_seed()
     reset_customer_demo_state(1)
-    sid = "test-session-flow-1"
+    sid = f"test-session-{uuid.uuid4().hex[:8]}"
     get_or_create_case(sid, "TELEPHONY_1930", caller_from_number="+919900112233")
 
     # 1. Guardrail check: cannot freeze before verification & confirmation
