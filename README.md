@@ -42,6 +42,7 @@ gcloud services enable sqladmin.googleapis.com --project=your-gcp-project-id
 
 gcloud sql instances create kavachlive-pg \
   --database-version=POSTGRES_16 \
+  --edition=enterprise \
   --tier=db-f1-micro \
   --region=us-central1 \
   --project=your-gcp-project-id
