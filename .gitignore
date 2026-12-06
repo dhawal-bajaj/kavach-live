@@ -1,0 +1,34 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+dist/
+build/
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Environment & Secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*credentials*.json
+*service-account*.json
+
+# Local Runtime & Test Artifacts
+*.db
+*.sqlite
+*.sqlite3
+kavachlive_local.db
+generated_packets/*.pdf
+generated_packets/*.json
+
+# OS & Editors
+.DS_Store
+.vscode/
+.idea/

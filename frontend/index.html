@@ -1,0 +1,254 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>KavachLive - Golden Hour UPI Fraud Voice First-Responder</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-mark">KL</div>
+      <div>
+        <h1>KavachLive - Golden Hour UPI Fraud Responder</h1>
+        <small>Team Voice Kavach • Gemini Live API + Vertex AI RAG + Live Bank Ledger + 1930 Routing</small>
+      </div>
+    </div>
+    <nav class="nav-tabs">
+      <button class="tab-btn active" data-tab="tab-responder">Emergency Responder</button>
+      <button class="tab-btn" data-tab="tab-ledger">Live Bank Ledger &amp; Audit Log</button>
+      <button class="tab-btn" data-tab="tab-operator">
+        1930 Operator Desk <span id="op-badge" class="badge-count hidden">0</span>
+      </button>
+    </nav>
+  </header>
+
+  <div class="system-strip">
+    <span class="chip">Model: <strong id="cfg-model">loading...</strong></span>
+    <span class="chip">Database: <strong id="cfg-db">loading...</strong></span>
+    <span class="chip">RAG Grounding: <strong id="cfg-rag">loading...</strong></span>
+    <span class="chip">SMTP PDF Email: <strong id="cfg-smtp">checking...</strong></span>
+  </div>
+
+  <main class="container">
+    <!-- TAB 1: EMERGENCY RESPONDER -->
+    <section id="tab-responder">
+      <!-- SCREEN A: 2 ENTRY CHANNELS -->
+      <div id="entry-screen">
+        <div class="hero-header">
+          <h2>Report a Fraud UPI Transaction Immediately</h2>
+          <p>Choose either in-app emergency voice assistance or dial the live helpline number from any phone.</p>
+        </div>
+
+        <div class="entry-grid">
+          <!-- ENTRY CHANNEL 1 -->
+          <div class="card">
+            <span class="channel-tag tag-blue">Entry Channel 1 • In-App Voice (WebSockets)</span>
+            <h3>In-App Call to Report Fraud</h3>
+            <p style="font-size:13.5px;color:var(--muted);">
+              Simulates tapping the emergency button inside a Bank / UPI app. Streams 16kHz PCM audio in 20ms chunks directly to Python FastAPI + Gemini Live API.
+            </p>
+
+            <div class="field">
+              <label for="customer-select">Pre-load Demo Bank Customer</label>
+              <select id="customer-select"></select>
+            </div>
+
+            <div class="field">
+              <label for="language-select">Conversation Language (SpeechConfig + SI Lock)</label>
+              <select id="language-select">
+                <option value="hi-IN">Hindi + English (Hinglish)</option>
+                <option value="en-IN">English (India)</option>
+                <option value="ta-IN">Tamil (தமிழ் + Banking Terms)</option>
+              </select>
+            </div>
+
+            <div class="field">
+              <label for="dispute-email-input">Test Email for Bank Chargeback PDF (Optional)</label>
+              <input id="dispute-email-input" type="email" placeholder="e.g. your.test.inbox@gmail.com" />
+            </div>
+
+            <button id="start-inapp-btn" class="btn btn-primary">
+              In-App Call to Report Fraud
+            </button>
+          </div>
+
+          <!-- ENTRY CHANNEL 2 -->
+          <div class="card">
+            <span class="channel-tag tag-red">Entry Channel 2 • Live Phone Call (Twilio -> FastAPI)</span>
+            <h3>Call From Your Phone to Report Fraud</h3>
+            <p style="font-size:13.5px;color:var(--muted);">
+              Dial the helpline number below from any phone. Twilio Media Streams routes the 8kHz call to our FastAPI orchestrator &amp; Gemini Live API.
+            </p>
+
+            <div class="phone-box">
+              <div style="font-size:12px;font-weight:700;color:var(--muted);">HELPLINE / TWILIO TRIAL NUMBER</div>
+              <div id="twilio-number-display" class="phone-number">+1-XXX-XXX-XXXX</div>
+              <div style="font-size:12px;color:var(--muted);margin-top:6px;">
+                Calling from an alternate/unregistered number? The agent asks for your UPI-registered mobile, DOB &amp; Demo PIN, and logs your calling number.
+              </div>
+            </div>
+
+            <button id="watch-phone-btn" class="btn btn-secondary" style="width:100%;">
+              Watch Live Phone Call Monitor (Auto-Updates When You Dial)
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- SCREEN B: LIVE CALL, STT & 6-TASK CHECKLIST -->
+      <div id="live-screen" class="hidden">
+        <div class="call-status-bar">
+          <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+            <span id="live-channel-badge" class="channel-tag tag-blue" style="margin:0;">IN_APP</span>
+            <span id="live-conn-pill" class="chip">Status: <strong id="conn-state">CONNECTING</strong></span>
+            <span class="chip">Session: <strong id="live-session-id" class="mono">-</strong></span>
+            <span class="chip">Cost (usage_metadata): <strong id="live-cost-inr">₹0.00</strong></span>
+          </div>
+
+          <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+            <label style="font-size:12.5px;font-weight:600;display:flex;align-items:center;gap:5px;cursor:pointer;">
+              <input id="noisy-mode-toggle" type="checkbox" />
+              Noisy Mode (Manual Push-to-Talk)
+            </label>
+            <button id="ptt-btn" class="ptt-btn hidden">Hold to Speak</button>
+            <div id="golden-timer" class="timer-pill">90s</div>
+            <button id="end-call-btn" class="btn btn-danger">End / Back</button>
+          </div>
+        </div>
+
+        <div class="monitor-grid">
+          <!-- LEFT COLUMN: 6-STEP CHECKLIST + EVIDENCE + RAG -->
+          <div style="display:flex;flex-direction:column;gap:14px;">
+            <div class="card">
+              <h3 style="margin-bottom:4px;">Golden Hour Resolution Checklist</h3>
+              <small style="color:var(--muted);">Tasks turn green automatically as Gemini Live executes verified tools.</small>
+              <ul class="checklist">
+                <li class="check-item" data-task="user_verification">
+                  <span>1. User Verification</span><span class="tick-icon">✓</span>
+                </li>
+                <li class="check-item" data-task="transaction_confirmation">
+                  <span>2. Transaction Confirmation</span><span class="tick-icon">✓</span>
+                </li>
+                <li class="check-item" data-task="freeze_payment_channel">
+                  <span>3. Freeze Payment Channel</span><span class="tick-icon">✓</span>
+                </li>
+                <li class="check-item" data-task="cfcfrms_report_sent">
+                  <span>4. CFCFRMS Report Sent Status</span><span class="tick-icon">✓</span>
+                </li>
+                <li class="check-item" data-task="acknowledgement_generated">
+                  <span>5. Acknowledgement Number Generated</span><span class="tick-icon">✓</span>
+                </li>
+                <li class="check-item" data-task="chargeback_pdf_sent">
+                  <span>6. Bank Chargeback PDF Sent</span><span class="tick-icon">✓</span>
+                </li>
+              </ul>
+            </div>
+
+            <div class="card">
+              <h3>Live Account &amp; Evidence Status</h3>
+              <div id="live-evidence-body" style="font-size:13px;color:var(--muted);">
+                Waiting for caller verification...
+              </div>
+              <div id="packet-actions" class="hidden" style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap;">
+                <a id="download-pdf-link" href="#" target="_blank" class="btn btn-green" style="text-decoration:none;font-size:12.5px;padding:8px 12px;">
+                  Preview / Download Chargeback PDF
+                </a>
+              </div>
+            </div>
+
+            <div class="card">
+              <h3>RBI / NPCI RAG Grounding</h3>
+              <div id="live-rag-body" class="rag-box">
+                Citations from Vertex AI RAG Engine / Policy Corpus will appear here when queried.
+              </div>
+            </div>
+          </div>
+
+          <!-- RIGHT COLUMN: LIVE GEMINI STT CONVERSATION -->
+          <div class="card">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+              <h3 style="margin:0;">Live Speech-to-Text Conversation</h3>
+              <span id="vad-indicator" class="chip">VAD: <strong>Auto (Barge-In Ready)</strong></span>
+            </div>
+
+            <div id="transcript-box" class="transcript-box"></div>
+
+            <div id="text-fallback-row" class="text-fallback-row">
+              <input id="text-msg-input" type="text" placeholder="Optional text input (for quick non-mic testing)..." />
+              <button id="send-text-btn" class="btn btn-secondary">Send</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 2: LIVE BANK LEDGER & AUDIT LOG -->
+    <section id="tab-ledger" class="hidden">
+      <div class="card">
+        <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:12px;">
+          <div>
+            <h3 style="margin:0;">Live Bank Ledger &amp; Immutable Audit Log</h3>
+            <small style="color:var(--muted);">Inspect live PostgreSQL balances, 12-digit UTRs, ACTIVE → FROZEN flips, and calling-number audit trails.</small>
+          </div>
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+            <select id="ledger-customer-select" style="padding:8px 10px;border-radius:8px;border:1px solid #cbd5e1;"></select>
+            <button id="inject-fraud-btn" class="btn btn-danger" style="padding:8px 14px;font-size:13px;">+ Inject Fresh ₹49,500 Fraud Txn</button>
+            <button id="reset-acct-btn" class="btn btn-secondary" style="padding:8px 14px;font-size:13px;">Reset Channel to ACTIVE</button>
+            <button id="refresh-ledger-btn" class="btn btn-secondary" style="padding:8px 14px;font-size:13px;">Refresh</button>
+          </div>
+        </div>
+
+        <div id="ledger-summary" style="margin-top:14px;"></div>
+
+        <h4 style="margin:18px 0 6px;color:var(--navy);">Recent UPI Transactions</h4>
+        <table class="ledger-table">
+          <thead>
+            <tr>
+              <th>12-Digit UTR</th>
+              <th>Payee &amp; VPA</th>
+              <th>Amount (INR)</th>
+              <th>Status</th>
+              <th>Timestamp</th>
+            </tr>
+          </thead>
+          <tbody id="ledger-txns-body"></tbody>
+        </table>
+
+        <h4 style="margin:20px 0 6px;color:var(--navy);">Immutable Security Audit Log</h4>
+        <table class="ledger-table">
+          <thead>
+            <tr>
+              <th>Event</th>
+              <th>Channel</th>
+              <th>Caller From #</th>
+              <th>Registered #</th>
+              <th>Details</th>
+              <th>Time</th>
+            </tr>
+          </thead>
+          <tbody id="ledger-audit-body"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- TAB 3: 1930 OPERATOR DESK -->
+    <section id="tab-operator" class="hidden">
+      <div class="card">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
+          <div>
+            <h3 style="margin:0;">1930 Helpline &amp; CFCFRMS Live Operator Desk</h3>
+            <small style="color:var(--muted);">Receives escalated calls &amp; CFCFRMS packets in real time from both In-App and Twilio Telephony channels.</small>
+          </div>
+          <button id="refresh-operator-btn" class="btn btn-secondary">Refresh Cases</button>
+        </div>
+
+        <div id="operator-cases-list" style="margin-top:16px;display:flex;flex-direction:column;gap:14px;"></div>
+      </div>
+    </section>
+  </main>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
